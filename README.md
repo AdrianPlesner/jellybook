@@ -3,7 +3,8 @@
 [![CI](https://github.com/AdrianPlesner/jellybook/actions/workflows/ci.yml/badge.svg)](https://github.com/AdrianPlesner/jellybook/actions/workflows/ci.yml)
 [![Release APK](https://github.com/AdrianPlesner/jellybook/actions/workflows/release.yml/badge.svg)](https://github.com/AdrianPlesner/jellybook/actions/workflows/release.yml)
 
-An Android audiobook player for [Jellyfin](https://jellyfin.org). Built with Kotlin, Jetpack Compose and Media3.
+An Android audiobook player and ebook/comic reader for [Jellyfin](https://jellyfin.org). Built with Kotlin, Jetpack Compose
+and Media3.
 
 Download the latest APK from the [releases page](https://github.com/AdrianPlesner/jellybook/releases).
 
@@ -34,6 +35,27 @@ Download the latest APK from the [releases page](https://github.com/AdrianPlesne
 - **Custom lists.** Put books into lists of your own and filter the library to one with a tap. Lists are stored on the
   server, so they follow you to another device.
 - Playback speed 0.75x to 2x, remembered between sessions.
+
+### Reading
+
+- **Ebooks and comics** from the same libraries: Jellyfin's `Book` items in **EPUB**, **PDF**, **CBZ** and **CBR** (RAR4 and
+  RAR5) appear next to the audiobooks. The format comes from the file extension, and a comic is opened by what its bytes
+  say, so a CBZ renamed to `.cbr` still works. Tapping one downloads the file to the device and opens it; it then reads
+  offline. Files over 15 MB ask first on mobile data.
+- **EPUB**: paged or **infinite scroll** (every chapter in one continuous column), font size, line spacing, margins, the
+  book's own font or a serif or sans override, and free text and background colours with presets (Night, Red, Grey, Dusk,
+  Sepia, Day). Table of contents, a seek slider over the whole book and the chapter shown in the footer.
+- **PDF**: paged or continuous scroll with pinch zoom (pages re-render sharp after zooming). Pages can be **recoloured** so
+  white paper becomes the reader's background and black ink its text colour.
+- **Comics**: page by page, vertical scroll (webtoons), or **panel by panel**: the app finds the panels of each page by
+  cutting along its gutters and zooms from one panel to the next, blacking out the rest of the page. Pages with no gutters
+  fall back to the whole page. Right-to-left reading for manga.
+- **Made for the dark.** The reader is always dark-themed and opens on warm grey text on black. Nothing flashes white
+  while a book loads. The brightness slider goes below the screen's minimum backlight by laying a black veil over the
+  page, images and comic pages can be dimmed, the system bars are hidden, volume keys turn pages, and the screen is
+  allowed to sleep after ten minutes without a page turn.
+- **Reading position** is saved on the device and synced to the server, so it follows you to another device; a finished
+  book is marked played in Jellyfin.
 
 ## How progress is stored (why no plugin is needed)
 
@@ -82,6 +104,13 @@ folder. Jellyfin cannot say which, so the files' own metadata decides:
 Album and track numbers outweigh chapter markers, because a long book is sometimes split into a few files that each keep
 their own chapters. With no metadata at all, files under about 70 minutes are treated as parts of one book and longer ones
 as separate books.
+
+### Reading positions
+
+Jellyfin has no position field for ebooks, so the reader keeps its own: a format-specific locator (EPUB chapter and
+in-chapter progression, PDF page, comic page and panel) with the overall progression and a timestamp, stored in the same
+display preferences under `CustomPrefs["reading.<itemId>"]`. The newer of the local and server copies wins. When the
+progression passes 99.5 % the item is also marked played through `POST /UserItems/{id}/UserData`, so Jellyfin's own UI shows it read.
 
 ### Sync rules
 
@@ -190,7 +219,8 @@ tools/inspect-chapters.py http://jellyfin.local:8096 me --title "Book name"
 ### Test server
 
 `tools/dev-jellyfin.sh` starts a throwaway Jellyfin in Docker with two generated m4b books (chapters and covers included),
-completes the setup wizard and creates a Books library. From the Android emulator sign in with `http://10.0.2.2:8096`,
+plus an EPUB, a PDF and two comics from `tools/make-sample-ebooks.py`, completes the setup wizard and creates a Books
+library. From the Android emulator sign in with `http://10.0.2.2:8096`,
 user `test`, password `test`.
 
 ## Project layout
@@ -204,9 +234,14 @@ app/src/main/java/dk/azp/jellybook/
   data/progress/               progress sync: live reporting, offline queue, conflict detection
   data/bookmarks/              bookmark merge/sync through display preferences
   data/downloads/              Media3 DownloadManager wrapper and offline catalogue
-  data/local/                  DataStore-backed tables (session, progress, catalogue, bookmarks)
+  data/local/                  DataStore-backed tables (session, progress, catalogue, bookmarks, reading positions, reader settings)
+  data/reading/                reader settings, page recolouring, reading-position sync
+  data/reading/epub/           EPUB container/OPF/navigation parser
+  data/reading/comic/          CBZ/CBR archives and the panel detector
   playback/                    MediaSessionService, ExoPlayer, progress reporter, sleep timer, download service
   ui/                          Compose screens: login, library, book player, dialogs
+  ui/reader/                   the reader: EPUB WebView, PDF renderer, comic pages and panel view, settings sheet
+app/src/main/assets/reader/    HTML, CSS and JS that lay out an EPUB in the WebView (paged and scroll modes)
 ```
 
 ## Known limitations
@@ -217,3 +252,9 @@ app/src/main/java/dk/azp/jellybook/
 - Chapters are read from Nero `chpl` atoms and QuickTime chapter tracks; markers held only in an iTunes free-form tag (OverDrive rips) are not read yet.
 - Bookmarks are merged by id; renaming the same bookmark on two devices while offline keeps the local name.
 - No Android Auto browse tree yet (the media session itself works with Auto/Wear controls).
+- Ebooks and comics are always downloaded before reading; there is no streaming reader.
+- EPUB scripts are stripped and fixed-layout EPUBs are shown reflowed. DRM-protected files cannot be opened.
+- PDF text is rendered as images, so text cannot be selected or resized; use zoom or recolouring instead.
+- Panel detection needs visible gutters. Borderless or overlapping panels fall back to the whole page.
+- CBR files are unpacked to the cache on first open, which takes a moment for large archives. The sample CBR from
+  `tools/make-sample-ebooks.py` is a renamed CBZ because `rar` is not free to install.

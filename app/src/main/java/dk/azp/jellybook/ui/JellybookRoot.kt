@@ -23,6 +23,7 @@ import dk.azp.jellybook.ui.book.BookScreen
 import dk.azp.jellybook.ui.library.LibraryScreen
 import dk.azp.jellybook.ui.login.LoginScreen
 import dk.azp.jellybook.ui.player.MiniPlayerBar
+import dk.azp.jellybook.ui.reader.ReaderScreen
 import dk.azp.jellybook.ui.theme.JellybookTheme
 import kotlinx.coroutines.launch
 
@@ -53,21 +54,30 @@ fun JellybookRoot(container: AppContainer) {
 @Composable
 private fun SignedInContent(container: AppContainer) {
     var openBookId by rememberSaveable { mutableStateOf<String?>(null) }
+    var readingBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var deferredConflictIds by remember { mutableStateOf(emptySet<String>()) }
     val conflicts by container.progressRepository.conflicts.collectAsStateWithLifecycle(emptyList())
     val scope = rememberCoroutineScope()
 
-    BackHandler(enabled = openBookId != null) { openBookId = null }
+    BackHandler(enabled = openBookId != null && readingBookId == null) { openBookId = null }
 
     val bookId = openBookId
+    val readingId = readingBookId
     val miniPlayer: @Composable () -> Unit = { MiniPlayerBar(container, openBookId = bookId, onOpenBook = { openBookId = it }) }
-    if (bookId == null) {
-        LibraryScreen(container, onOpenBook = { openBookId = it }, bottomBar = miniPlayer)
-    } else {
-        BookScreen(container, bookId, onBack = { openBookId = null }, bottomBar = miniPlayer)
+    when {
+        // Ebooks and comics open straight into the reader, which handles its own back press.
+        readingId != null -> ReaderScreen(container, readingId, onBack = { readingBookId = null })
+        bookId == null -> LibraryScreen(
+            container,
+            onOpenBook = { book -> if (book.isReadable) readingBookId = book.id else openBookId = book.id },
+            bottomBar = miniPlayer,
+        )
+
+        else -> BookScreen(container, bookId, onBack = { openBookId = null }, bottomBar = miniPlayer)
     }
 
-    conflicts.firstOrNull { it.itemId !in deferredConflictIds }?.let { conflict ->
+    // Audiobook checkpoints wait until the reader is closed rather than lighting up a page being read in the dark.
+    conflicts.firstOrNull { it.itemId !in deferredConflictIds }?.takeIf { readingId == null }?.let { conflict ->
         ProgressConflictDialog(
             conflict = conflict,
             onKeepLocal = { scope.launch { container.progressRepository.resolveConflict(conflict.itemId, keepLocal = true) } },

@@ -4,7 +4,7 @@ import dk.azp.jellybook.data.NaturalOrder
 import dk.azp.jellybook.data.downloads.DownloadInfo
 import dk.azp.jellybook.data.model.Book
 
-/** One row of the library: a book plus what the app knows about listening to it. */
+/** One row of the library: a book plus what the app knows about listening to it or reading it. */
 data class LibraryEntry(
     val book: Book,
     val positionMs: Long,
@@ -12,7 +12,10 @@ data class LibraryEntry(
     val isFinished: Boolean,
     val lastPlayedEpochMs: Long?,
     val download: DownloadInfo?,
-)
+) {
+    /** Listened to or read at least a little; an ebook has no position in time, only a share read. */
+    val isStarted: Boolean get() = positionMs > 0 || progressFraction > 0f
+}
 
 /** A run of rows under an optional heading. A null heading means the list is not grouped. */
 data class LibrarySection(val title: String?, val entries: List<LibraryEntry>)
@@ -64,6 +67,7 @@ private fun comparatorFor(sort: LibrarySort): Comparator<LibraryEntry> = when (s
     LibrarySort.AUTHOR -> Comparator<LibraryEntry> { left, right ->
         authorOrder.compare(authorOf(left), authorOf(right))
     }.then(byTitle)
+
     LibrarySort.RELEASE_NEWEST -> compareByDescending<LibraryEntry> { it.book.releaseDateEpochMs ?: Long.MIN_VALUE }.then(byTitle)
     LibrarySort.RELEASE_OLDEST -> compareBy<LibraryEntry> { it.book.releaseDateEpochMs ?: Long.MAX_VALUE }.then(byTitle)
 }
@@ -78,7 +82,7 @@ private val byTitle: Comparator<LibraryEntry> = Comparator { left, right ->
 private val recentFirst: Comparator<LibraryEntry> = compareBy<LibraryEntry> { entry ->
     when {
         entry.isFinished -> 2
-        entry.positionMs > 0 -> 0
+        entry.isStarted -> 0
         else -> 1
     }
 }.thenByDescending { it.lastPlayedEpochMs ?: 0L }.then(byTitle)

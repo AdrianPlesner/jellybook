@@ -25,11 +25,15 @@ import dk.azp.jellybook.data.local.BookListStore
 import dk.azp.jellybook.data.local.BookmarkStore
 import dk.azp.jellybook.data.local.OfflineCatalog
 import dk.azp.jellybook.data.local.ProgressStore
+import dk.azp.jellybook.data.local.ReaderSettingsStore
+import dk.azp.jellybook.data.local.ReadingPositionStore
 import dk.azp.jellybook.data.local.SessionStore
 import dk.azp.jellybook.data.progress.ProgressRepository
+import dk.azp.jellybook.data.reading.ReadingProgressRepository
 import dk.azp.jellybook.playback.MediaItemFactory
 import dk.azp.jellybook.playback.PlaybackConnection
 import dk.azp.jellybook.playback.ResumeLoader
+import dk.azp.jellybook.ui.reader.ReaderKeys
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -56,6 +60,9 @@ class AppContainer(context: Context) {
     private val offlineCatalog = OfflineCatalog(context)
     private val bookmarkStore = BookmarkStore(context)
     private val bookListStore = BookListStore(context)
+    private val readingPositionStore = ReadingPositionStore(context)
+    val readerSettingsStore = ReaderSettingsStore(context)
+    val readerKeys = ReaderKeys()
     val connectivity = Connectivity(context)
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -91,6 +98,7 @@ class AppContainer(context: Context) {
     val progressRepository = ProgressRepository(client, bookRepository, sessionStore, progressStore, connectivity)
     val bookmarkRepository = BookmarkRepository(client, sessionStore, bookmarkStore, connectivity)
     val bookListRepository = BookListRepository(client, sessionStore, bookListStore, connectivity)
+    val readingProgressRepository = ReadingProgressRepository(client, sessionStore, readingPositionStore, connectivity)
     val downloadRepository = DownloadRepository(context, downloadManager, offlineCatalog, client, sessionStore, httpClient, connectivity, appScope)
     val playback = PlaybackConnection(context)
     val resumeLoader = ResumeLoader(downloadRepository, bookRepository, mediaItemFactory)
@@ -108,11 +116,13 @@ class AppContainer(context: Context) {
             progressRepository.flushPending()
             bookmarkRepository.flushPending()
             bookListRepository.flushPending()
+            readingProgressRepository.flushPending()
         }
     }
 
     suspend fun signOut() {
         runCatching { progressRepository.flushPending() }
+        runCatching { readingProgressRepository.flushPending() }
         sessionStore.clearSession()
     }
 }

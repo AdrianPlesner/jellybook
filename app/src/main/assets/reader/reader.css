@@ -1,0 +1,90 @@
+/* The reader's own layout. Publisher styles load before this file; everything that must hold is !important. */
+html, body {
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 100% !important;
+    column-count: auto !important;
+    columns: auto !important;
+    background: transparent !important;
+    -webkit-text-size-adjust: 100% !important;
+    -webkit-tap-highlight-color: transparent;
+}
+
+#jb-viewport {
+    margin: 0 !important;
+    padding: 0 !important;
+}
+
+#jb-book {
+    box-sizing: border-box !important;
+    margin: 0 !important;
+    max-width: none !important;
+    position: relative !important;
+    overflow-wrap: break-word;
+    visibility: hidden;
+}
+
+#jb-book.jb-ready {
+    visibility: visible;
+}
+
+.jb-chapter {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    float: none !important;
+    width: auto !important;
+}
+
+#jb-book img {
+    max-width: 100% !important;
+    height: auto;
+}
+
+#jb-book svg {
+    max-width: 100% !important;
+}
+
+#jb-book table {
+    max-width: 100% !important;
+}
+
+#jb-book pre {
+    white-space: pre-wrap !important;
+}
+
+/* One continuous scroll through every chapter. */
+html.jb-scroll .jb-chapter + .jb-chapter {
+    margin-top: 3em !important;
+}
+
+/* Pages: the chapter is laid out in screen-wide columns and moved sideways one column at a time. */
+html.jb-paged, html.jb-paged body {
+    overflow: hidden !important;
+    height: 100% !important;
+}
+
+html.jb-paged #jb-viewport {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    overflow: hidden !important;
+}
+
+html.jb-paged #jb-book {
+    column-fill: auto !important;
+    overflow: visible !important;
+    will-change: transform;
+}
+
+html.jb-paged #jb-book img,
+html.jb-paged #jb-book svg,
+html.jb-paged #jb-book video {
+    object-fit: contain;
+    break-inside: avoid;
+}

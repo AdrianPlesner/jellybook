@@ -71,7 +71,7 @@ class JellyfinClient(private val httpClient: OkHttpClient, private val json: Jso
             addQueryParameter("parentId", parentId)
             addQueryParameter("sortBy", "SortName")
             addQueryParameter("sortOrder", "Ascending")
-            addQueryParameter("fields", "Overview,ProductionYear,ChildCount,Chapters,Path" + if (withMediaSources) ",MediaSources" else "")
+            addQueryParameter("fields", "Overview,ProductionYear,ChildCount,Chapters,Path,People" + if (withMediaSources) ",MediaSources" else "")
             addQueryParameter("enableImageTypes", "Primary")
             addQueryParameter("imageTypeLimit", "1")
         }
@@ -82,7 +82,7 @@ class JellyfinClient(private val httpClient: OkHttpClient, private val json: Jso
         get(
             url(serverUrl, "Items/$itemId") {
                 addQueryParameter("userId", userId)
-                addQueryParameter("fields", "Overview,MediaSources,ProductionYear,ChildCount,Chapters")
+                addQueryParameter("fields", "Overview,MediaSources,ProductionYear,ChildCount,Chapters,Path,People")
             },
         )
 

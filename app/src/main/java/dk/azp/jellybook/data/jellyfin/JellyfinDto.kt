@@ -1,5 +1,6 @@
 package dk.azp.jellybook.data.jellyfin
 
+import dk.azp.jellybook.data.model.ReadingFormat
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -67,6 +68,8 @@ data class BaseItemDto(
     @SerialName("UserData") val userData: UserItemDataDto? = null,
     @SerialName("Chapters") val chapters: List<ChapterInfo> = emptyList(),
     @SerialName("MediaSources") val mediaSources: List<MediaSourceInfo> = emptyList(),
+    /** Where an ebook's author is: Jellyfin files it as a person rather than as an artist. */
+    @SerialName("People") val people: List<BaseItemPerson> = emptyList(),
 ) {
     val displayTitle: String get() = name ?: "Untitled"
 
@@ -92,6 +95,11 @@ data class BaseItemDto(
 
     val isAudioItem: Boolean get() = type == TYPE_AUDIO_BOOK || type == TYPE_AUDIO
 
+    /** The format of an ebook or comic this app can open, or null for anything else, including ebook formats it cannot. */
+    val readingFormat: ReadingFormat? get() = if (type == TYPE_BOOK) ReadingFormat.detect(container, path) else null
+
+    val isReadableItem: Boolean get() = readingFormat != null
+
     /** The file's own name, which is where the play order lives when the tags do not carry it. */
     val fileName: String get() = path?.substringAfterLast('/')?.substringAfterLast('\\') ?: ""
 
@@ -99,12 +107,19 @@ data class BaseItemDto(
         const val TYPE_AUDIO_BOOK = "AudioBook"
         const val TYPE_AUDIO = "Audio"
         const val TYPE_FOLDER = "Folder"
+        const val TYPE_BOOK = "Book"
 
         /** Jellyfin writes "no date" as year one; anything before this is not a real release date. */
         private val EARLIEST_REAL_RELEASE_MS =
             LocalDate.of(1000, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
     }
 }
+
+@Serializable
+data class BaseItemPerson(
+    @SerialName("Name") val name: String? = null,
+    @SerialName("Type") val type: String? = null,
+)
 
 @Serializable
 data class UserItemDataDto(

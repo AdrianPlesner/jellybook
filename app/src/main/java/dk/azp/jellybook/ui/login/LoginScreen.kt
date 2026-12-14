@@ -129,7 +129,11 @@ fun LoginScreen(container: AppContainer) {
             )
             Spacer(Modifier.height(12.dp))
             Text("Jellybook", style = MaterialTheme.typography.headlineMedium)
-            Text("Audiobooks from your Jellyfin server", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Audiobooks, ebooks and comics from your Jellyfin server",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(32.dp))
             OutlinedTextField(
                 value = state.serverUrl,

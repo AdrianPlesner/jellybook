@@ -20,7 +20,8 @@ object NetworkPolicy {
     )
 
     fun decide(books: List<DownloadedBook>, completedPartIds: Set<String>, metered: Boolean): Decision {
-        val unfinished = books.filter { book -> book.partIds().any { it !in completedPartIds } }
+        // Ebooks and comics are fetched in one go when opened, outside the download manager, so no policy applies to them.
+        val unfinished = books.filter { book -> book.format == null && book.partIds().any { it !in completedPartIds } }
         val anyMayUseMetered = unfinished.any { it.allowMetered }
         return Decision(
             requireUnmetered = !anyMayUseMetered,

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,6 +23,9 @@ class MainActivity : ComponentActivity() {
         setContent { JellybookRoot(container) }
         requestNotificationPermission()
     }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        container.readerKeys.dispatch(event) || super.dispatchKeyEvent(event)
 
     override fun onStart() {
         super.onStart()

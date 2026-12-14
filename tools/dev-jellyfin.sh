@@ -1,7 +1,8 @@
 #!/bin/sh
 # Starts a throwaway Jellyfin server in Docker with generated audiobooks for manual testing: two single-file m4b books
 # with embedded chapters, one multi-file book (five mp3s in a folder, one per chapter),
-# and a folder holding two complete m4b books side by side.
+# and a folder holding two complete m4b books side by side. A "Reading" folder adds an EPUB, a PDF and comics for the
+# reader (see tools/make-sample-ebooks.py).
 # Sign in from the emulator with server http://10.0.2.2:8096, user "test", password "test".
 # Usage: tools/dev-jellyfin.sh [workdir]      (defaults to ./build/dev-jellyfin)
 set -e
@@ -68,6 +69,8 @@ START=60000
 END=120000
 title=Part 2
 EOF
+
+python3 "$(dirname "$0")/make-sample-ebooks.py" "$MEDIA/audiobooks/Reading"
 
 docker rm -f $NAME >/dev/null 2>&1 || true
 docker run -d --name $NAME -p 8096:8096 -v "$CONFIG:/config" -v "$MEDIA:/media" jellyfin/jellyfin:latest >/dev/null
