@@ -75,8 +75,11 @@ import dk.azp.jellybook.data.downloads.DownloadStatus
 import dk.azp.jellybook.data.jellyfin.JellyfinException
 import dk.azp.jellybook.data.local.BookList
 import dk.azp.jellybook.data.local.LocalProgress
+import dk.azp.jellybook.data.local.ReadingPosition
 import dk.azp.jellybook.data.local.ServerSession
 import dk.azp.jellybook.data.model.Book
+import dk.azp.jellybook.data.model.ReadingFormat
+import dk.azp.jellybook.data.reading.ReadingProgressRepository
 import dk.azp.jellybook.ui.formatDurationShort
 import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -114,7 +117,12 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     private class ViewPreferences(val sort: LibrarySort, val grouping: LibraryGrouping, val selectedListId: String?)
 
-    private class Surroundings(val meta: Meta, val view: ViewPreferences, val lists: List<BookList>)
+    private class Surroundings(
+        val meta: Meta,
+        val view: ViewPreferences,
+        val lists: List<BookList>,
+        val reading: Map<String, ReadingPosition>,
+    )
 
     private val books = MutableStateFlow<List<Book>>(emptyList())
     private val query = MutableStateFlow("")
@@ -144,8 +152,13 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         )
     }
 
-    private val surroundings = combine(meta, viewPreferences, container.bookListRepository.lists) { info, view, lists ->
-        Surroundings(info, view, lists)
+    private val surroundings = combine(
+        meta,
+        viewPreferences,
+        container.bookListRepository.lists,
+        container.readingProgressRepository.positions,
+    ) { info, view, lists, reading ->
+        Surroundings(info, view, lists, reading)
     }
 
     val state: StateFlow<State> = combine(
@@ -159,7 +172,13 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         val entries = bookList
             .filter { book -> selected == null || book.id in selected.bookIds }
             .filter { book -> matches(book, search) }
-            .map { book -> toEntry(book, progress[book.id], downloads[book.id]) }
+            .map { book ->
+                if (book.isReadable) {
+                    readingEntry(book, around.reading[book.id], downloads[book.id])
+                } else {
+                    toEntry(book, progress[book.id], downloads[book.id])
+                }
+            }
         State(
             sections = arrange(entries, around.view.sort, around.view.grouping),
             visibleCount = entries.size,
@@ -195,6 +214,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 offline.value = false
                 // Only when the whole library is in hand: offline the list is just the downloads, which would prune the rest.
                 container.bookListRepository.forgetMissingBooks(loaded.map { it.id }.toSet())
+                if (loaded.any { it.isReadable }) launch { container.readingProgressRepository.pullAll() }
             } catch (e: JellyfinException) {
                 if (e.statusCode == 401) container.sessionStore.clearSession() else showOfflineBooks("Server error: ${e.message}")
             } catch (e: IOException) {
@@ -269,6 +289,12 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         return LibraryEntry(book, position, fraction, finished, local?.updatedAtEpochMs ?: remote?.lastPlayedEpochMs, download)
     }
 
+    private fun readingEntry(book: Book, local: ReadingPosition?, download: DownloadInfo?): LibraryEntry {
+        val fraction = local?.progression ?: book.remoteReadFraction ?: 0f
+        val finished = fraction >= ReadingProgressRepository.FINISHED
+        return LibraryEntry(book, 0L, fraction.coerceIn(0f, 1f), finished, local?.updatedAtEpochMs, download)
+    }
+
     private companion object {
         const val END_TOLERANCE_MS = 2_000L
     }
@@ -276,7 +302,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(container: AppContainer, onOpenBook: (String) -> Unit, bottomBar: @Composable () -> Unit = {}) {
+fun LibraryScreen(container: AppContainer, onOpenBook: (Book) -> Unit, bottomBar: @Composable () -> Unit = {}) {
     val viewModel: LibraryViewModel = viewModel { LibraryViewModel(container) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     var menuOpen by remember { mutableStateOf(false) }
@@ -292,12 +318,20 @@ fun LibraryScreen(container: AppContainer, onOpenBook: (String) -> Unit, bottomB
         }
     }
 
+    // A book that was just opened moves to the top of the recent-first order. The list keeps its scroll anchored to the
+    // item that used to be first, which would leave the moved book hidden just above the screen, so follow it up when the
+    // list was at the top.
+    val firstBookId = state.sections.firstOrNull()?.entries?.firstOrNull()?.book?.id
+    LaunchedEffect(firstBookId) {
+        if (listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text(state.selectedList?.name ?: "Audiobooks")
+                        Text(state.selectedList?.name ?: "Books")
                         val subtitle = state.selectedList
                             ?.let { list -> if (list.bookIds.size == 1) "1 book in this list" else "${list.bookIds.size} books in this list" }
                             ?: state.session?.let { session ->
@@ -394,6 +428,7 @@ fun LibraryScreen(container: AppContainer, onOpenBook: (String) -> Unit, bottomB
             when {
                 state.isLoading && state.sections.isEmpty() ->
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+
                 state.error != null && state.sections.isEmpty() -> ErrorState(state.error ?: "", onRetry = viewModel::refresh)
                 state.sections.isEmpty() -> EmptyState(state.query.isNotBlank(), state.selectedList)
                 else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
@@ -405,7 +440,7 @@ fun LibraryScreen(container: AppContainer, onOpenBook: (String) -> Unit, bottomB
                             BookRow(
                                 entry = entry,
                                 coverModel = coverModel(container, state.session, entry.book),
-                                onClick = { onOpenBook(entry.book.id) },
+                                onClick = { onOpenBook(entry.book) },
                             )
                         }
                     }
@@ -569,7 +604,7 @@ private fun EmptyState(isSearching: Boolean, selectedList: BookList?) {
     val message = when {
         isSearching -> "No books match your search."
         selectedList != null -> "This list is empty. Open a book and use \"Add to list\" to put it here."
-        else -> "No audiobooks found. Add a library with content type \"Books\" in Jellyfin."
+        else -> "No books found. Add a library with content type \"Books\" in Jellyfin."
     }
     Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -608,10 +643,16 @@ private fun BookRow(entry: LibraryEntry, coverModel: Any?, onClick: () -> Unit) 
     }
 }
 
-private fun progressLabel(entry: LibraryEntry): String = when {
+private fun progressLabel(entry: LibraryEntry): String = entry.book.format?.let { format -> readingLabel(entry, format) } ?: when {
     entry.isFinished -> "Finished"
     entry.positionMs > 0 -> "${formatDurationShort(entry.book.durationMs - entry.positionMs)} left"
     else -> formatDurationShort(entry.book.durationMs)
+}
+
+private fun readingLabel(entry: LibraryEntry, format: ReadingFormat): String = when {
+    entry.isFinished -> "${format.label} · Finished"
+    entry.progressFraction > 0f -> "${format.label} · ${(entry.progressFraction * 100).toInt().coerceAtLeast(1)}% read"
+    else -> format.label
 }
 
 @Composable
@@ -619,10 +660,18 @@ private fun DownloadBadge(download: DownloadInfo?) {
     when (download?.status) {
         DownloadStatus.COMPLETED ->
             Icon(Icons.Filled.DownloadDone, contentDescription = "Downloaded", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+
         DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED ->
             CircularProgressIndicator(progress = { download.percent / 100f }, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+
         DownloadStatus.WAITING_FOR_WIFI ->
-            Icon(Icons.Filled.WifiOff, contentDescription = "Waiting for Wi-Fi", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(
+                Icons.Filled.WifiOff,
+                contentDescription = "Waiting for Wi-Fi",
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
         DownloadStatus.FAILED -> Text("Download failed", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
         else -> Unit
     }

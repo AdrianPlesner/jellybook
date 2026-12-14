@@ -7,6 +7,7 @@ import dk.azp.jellybook.data.local.ServerSession
 import dk.azp.jellybook.data.local.SessionStore
 import dk.azp.jellybook.data.model.Book
 import dk.azp.jellybook.data.model.multiPartBook
+import dk.azp.jellybook.data.model.toReadableBook
 import dk.azp.jellybook.data.model.toSingleFileBook
 import java.io.IOException
 import kotlinx.coroutines.async
@@ -43,6 +44,7 @@ class BookRepository(
     suspend fun book(bookId: String): Book {
         val session = sessionStore.currentSession() ?: throw IOException("Not signed in")
         val item = client.item(session.serverUrl, session.userId, bookId)
+        if (item.isReadableItem) return item.toReadableBook()
         if (!item.isFolder) return item.toSingleFileBook()
         val parts = audioParts(session, item.id, withMediaSources = true)
         return when {
@@ -53,32 +55,48 @@ class BookRepository(
         }
     }
 
-    private suspend fun booksUnder(session: ServerSession, parentId: String, depth: Int): List<Book> = coroutineScope {
+    private suspend fun booksUnder(session: ServerSession, parentId: String, depth: Int): List<Book> {
         val children = client.children(session.serverUrl, session.userId, parentId)
         val singles = children.filter { it.isAudioItem }.map { it.toSingleFileBook() }
-        val folders = children.filter { it.isFolder && it.childCount != 0 }
-        val nested = folders.map { folder -> async { resolveFolder(session, folder, depth) } }.awaitAll().flatten()
-        singles + nested
+        return singles + readablesAndFolders(session, children, depth)
     }
 
+    /**
+     * Ebooks and comics are always one file each, so they need none of the grouping audio files do: every one is a book.
+     * Jellyfin can also present a folder holding a single ebook as the book itself, which [BaseItemDto.isReadableItem]
+     * covers because the item then carries the file's path.
+     */
+    private suspend fun readablesAndFolders(session: ServerSession, children: List<BaseItemDto>, depth: Int): List<Book> =
+        coroutineScope {
+            val readables = children.filter { it.isReadableItem }.map { it.toReadableBook() }
+            val folders = children.filter { it.isFolder && !it.isReadableItem && it.childCount != 0 }
+            val nested = folders.map { folder -> async { resolveFolder(session, folder, depth) } }.awaitAll().flatten()
+            readables + nested
+        }
+
     private suspend fun resolveFolder(session: ServerSession, folder: BaseItemDto, depth: Int): List<Book> {
-        val audio = audioParts(session, folder.id)
-        return when {
-            audio.isEmpty() -> if (depth >= MAX_DEPTH) emptyList() else booksUnder(session, folder.id, depth + 1)
+        val children = client.children(session.serverUrl, session.userId, folder.id)
+        val audio = audioPartsOf(children)
+        val readables = children.filter { it.isReadableItem }.map { it.toReadableBook() }
+        return readables + when {
+            audio.isEmpty() -> if (depth >= MAX_DEPTH) emptyList() else nestedBooks(session, children, depth + 1)
             BookGrouping.looksLikeOneBook(audio) -> listOf(multiPartBook(folder, audio))
             // A folder of complete books: each file is its own book, and any subfolders still hold books of their own.
             else -> audio.map { it.toSingleFileBook() } +
-                if (depth >= MAX_DEPTH) emptyList() else nestedBooks(session, folder.id, depth + 1)
+                    if (depth >= MAX_DEPTH) emptyList() else nestedBooks(session, children, depth + 1)
         }
     }
 
-    private suspend fun nestedBooks(session: ServerSession, parentId: String, depth: Int): List<Book> = coroutineScope {
-        val folders = client.children(session.serverUrl, session.userId, parentId).filter { it.isFolder && it.childCount != 0 }
+    private suspend fun nestedBooks(session: ServerSession, children: List<BaseItemDto>, depth: Int): List<Book> = coroutineScope {
+        val folders = children.filter { it.isFolder && !it.isReadableItem && it.childCount != 0 }
         folders.map { folder -> async { resolveFolder(session, folder, depth) } }.awaitAll().flatten()
     }
 
-    private suspend fun audioParts(session: ServerSession, folderId: String, withMediaSources: Boolean = false): List<BaseItemDto> {
-        val audio = client.children(session.serverUrl, session.userId, folderId, withMediaSources).filter { it.isAudioItem }
+    private suspend fun audioParts(session: ServerSession, folderId: String, withMediaSources: Boolean = false): List<BaseItemDto> =
+        audioPartsOf(client.children(session.serverUrl, session.userId, folderId, withMediaSources))
+
+    private fun audioPartsOf(children: List<BaseItemDto>): List<BaseItemDto> {
+        val audio = children.filter { it.isAudioItem }
         val ordered = audio.sortedWith(partOrder)
         if (ordered.size > 1 && !ordersItself(ordered)) {
             Log.w(TAG, "Nothing orders the ${ordered.size} files in this folder: no track numbers, no distinct filenames")

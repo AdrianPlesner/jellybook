@@ -50,15 +50,28 @@ data class Book(
     /** Chapter markers Jellyfin extracted from the files, already mapped onto the book timeline. */
     val serverChapters: List<Chapter>,
     val isOfflineCopy: Boolean,
+    /** Set for an ebook or comic, which has no parts: it is one file that is read, not played. */
+    val format: ReadingFormat? = null,
+    /** The size of a readable book's file, when the server reported it. */
+    val fileSizeBytes: Long? = null,
+    /** How far the server says a readable book was read: 1 once Jellyfin marks it played. */
+    val remoteReadFraction: Float? = null,
 ) {
     val durationMs: Long = parts.sumOf { it.durationMs }
 
     val isMultiPart: Boolean get() = parts.size > 1
 
+    val isReadable: Boolean get() = format != null
+
     val container: String? get() = parts.firstOrNull()?.container
 
     /** What a download costs, or null unless every part's size is known. */
-    val sizeBytes: Long? get() = parts.takeIf { list -> list.isNotEmpty() && list.all { it.sizeBytes != null } }?.sumOf { it.sizeBytes ?: 0L }
+    val sizeBytes: Long?
+        get() = if (isReadable) {
+            fileSizeBytes
+        } else {
+            parts.takeIf { list -> list.isNotEmpty() && list.all { it.sizeBytes != null } }?.sumOf { it.sizeBytes ?: 0L }
+        }
 
     /** The part covering a book-relative position, clamped to the ends. */
     fun partAt(positionMs: Long): BookPart =
@@ -182,6 +195,32 @@ fun BaseItemDto.toSingleFileBook(): Book {
     )
 }
 
+/** An ebook or comic: a single file the app downloads and opens in its reader. */
+fun BaseItemDto.toReadableBook(): Book {
+    val data = userData
+    val readFraction = when {
+        data == null -> null
+        data.played -> 1f
+        else -> data.playedPercentage?.let { (it / 100.0).toFloat().coerceIn(0f, 1f) }
+    }
+    return Book(
+        id = id,
+        title = displayTitle,
+        author = displayAuthor ?: people.firstOrNull { it.type == "Author" }?.name,
+        overview = overview,
+        imageItemId = id,
+        imageTag = primaryImageTag,
+        productionYear = productionYear,
+        releaseDateEpochMs = releaseDateEpochMs,
+        parts = emptyList(),
+        serverChapters = emptyList(),
+        isOfflineCopy = false,
+        format = readingFormat,
+        fileSizeBytes = mediaSources.firstOrNull()?.size,
+        remoteReadFraction = readFraction,
+    )
+}
+
 /** A folder of audio items that together form one book. */
 fun multiPartBook(folder: BaseItemDto, items: List<BaseItemDto>): Book {
     val parts = items.toParts()
@@ -227,6 +266,8 @@ fun DownloadedBook.toBook(): Book {
         parts = parts,
         serverChapters = chapters,
         isOfflineCopy = true,
+        format = ReadingFormat.fromName(format),
+        fileSizeBytes = fileSizeBytes,
     )
 }
 

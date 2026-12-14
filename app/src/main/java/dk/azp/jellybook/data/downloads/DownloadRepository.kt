@@ -25,6 +25,7 @@ import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -55,6 +56,9 @@ data class DownloadInfo(
  * list and play the book without the server goes into the offline catalogue. A multi-file book downloads as one job per
  * part, reported to the UI as a single aggregate state.
  *
+ * Ebooks and comics take a simpler path: a reader needs the whole file before it can show anything, so opening one fetches
+ * the file straight into app storage and records it in the catalogue, which also makes it readable offline from then on.
+ *
  * Each book also carries a network policy, see [NetworkPolicy]: one started on Wi-Fi pauses when the phone falls back to
  * mobile data and resumes by itself on Wi-Fi. Media3 keeps the download service running while it waits.
  */
@@ -73,12 +77,18 @@ class DownloadRepository(
     private val pendingBooks = MutableStateFlow<Set<String>>(emptySet())
     private val notMetRequirements = MutableStateFlow(downloadManager.notMetRequirements)
     private val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
+    private val readingDir = File(context.filesDir, "reading").apply { mkdirs() }
+    private val readableFetches = MutableStateFlow<Map<String, DownloadInfo>>(emptyMap())
 
     val offlineBooks: Flow<List<Book>> = catalog.downloadedBooks.map { list -> list.sortedBy { it.title }.map { it.toBook() } }
 
     val downloads: StateFlow<Map<String, DownloadInfo>> =
-        combine(partDownloads, catalog.downloadedBooks, pendingBooks, notMetRequirements) { parts, books, pending, notMet ->
-            books.mapNotNull { book -> aggregate(book, parts, pending, notMet)?.let { book.itemId to it } }.toMap()
+        combine(partDownloads, catalog.downloadedBooks, pendingBooks, notMetRequirements, readableFetches) { parts, books, pending, notMet, fetches ->
+            val stored = books.mapNotNull { book ->
+                val info = if (book.format != null) readableInfo(book) else aggregate(book, parts, pending, notMet)
+                info?.let { book.itemId to it }
+            }.toMap()
+            fetches + stored
         }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     private val completedPartIds: Flow<Set<String>> =
@@ -163,8 +173,90 @@ class DownloadRepository(
         }
     }
 
+    /** The saved file of an ebook or comic, if it has been fetched before. */
+    fun readableFile(book: Book): File? {
+        val format = book.format ?: return null
+        return File(readingDir, "${book.id}.${format.extension}").takeIf { it.isFile }
+    }
+
+    /** Where a comic whose archive cannot be read in place keeps its unpacked pages; disposable, so it lives in the cache. */
+    fun unpackedComicDir(bookId: String): File = File(context.cacheDir, "comic-pages/$bookId")
+
+    /**
+     * Fetches an ebook or comic into app storage, reporting bytes read and the total when known, and records it in the
+     * offline catalogue. Returns the saved file straight away when it is already there.
+     */
+    suspend fun fetchReadable(book: Book, onProgress: (bytesRead: Long, totalBytes: Long?) -> Unit): File = withContext(Dispatchers.IO) {
+        val format = book.format ?: throw IOException("${book.title} is not an ebook or comic")
+        readableFile(book)?.let { return@withContext it }
+        val session = sessionStore.currentSession() ?: throw IOException("Not signed in")
+        val target = File(readingDir, "${book.id}.${format.extension}")
+        val partial = File(readingDir, "${book.id}.${format.extension}.part")
+        try {
+            val request = Request.Builder().url(client.fileUrl(session.serverUrl, book.id)).build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("HTTP ${response.code} while downloading ${book.title}")
+                val body = response.body
+                val total = body.contentLength().takeIf { it > 0 } ?: book.fileSizeBytes
+                var read = 0L
+                var lastReport = 0L
+                partial.outputStream().use { output ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            read += count
+                            if (read - lastReport >= PROGRESS_STEP_BYTES) {
+                                lastReport = read
+                                onProgress(read, total)
+                                val percent = total?.let { (read * 100f / it).coerceIn(0f, 100f) } ?: 0f
+                                readableFetches.update { it + (book.id to DownloadInfo(book.id, DownloadStatus.DOWNLOADING, percent, read)) }
+                            }
+                        }
+                    }
+                }
+                onProgress(read, total)
+            }
+            if (!partial.renameTo(target)) throw IOException("Could not save ${book.title}")
+        } finally {
+            partial.delete()
+            readableFetches.update { it - book.id }
+        }
+        val coverPath = downloadCover(session, book)
+        catalog.put(
+            DownloadedBook(
+                itemId = book.id,
+                title = book.title,
+                author = book.author,
+                overview = book.overview,
+                imageTag = book.imageTag,
+                imageItemId = book.imageItemId,
+                productionYear = book.productionYear,
+                releaseDateEpochMs = book.releaseDateEpochMs,
+                coverPath = coverPath,
+                downloadedAtEpochMs = System.currentTimeMillis(),
+                format = format.name,
+                filePath = target.absolutePath,
+                fileSizeBytes = target.length(),
+            ),
+        )
+        target
+    }
+
     suspend fun removeDownload(bookId: String) {
         val stored = catalog.downloadedBook(bookId)
+        if (stored?.format != null) {
+            withContext(Dispatchers.IO) {
+                stored.filePath?.let { File(it).delete() }
+                stored.coverPath?.let { File(it).delete() }
+                unpackedComicDir(bookId).deleteRecursively()
+            }
+            catalog.remove(bookId)
+            return
+        }
         val partIds = stored?.partList?.map { it.itemId } ?: listOf(bookId)
         for (partId in partIds) {
             DownloadService.sendRemoveDownload(context, BookDownloadService::class.java, partId, false)
@@ -197,6 +289,11 @@ class DownloadRepository(
         } catch (e: IOException) {
             Log.w(TAG, "Could not read download index", e)
         }
+    }
+
+    private fun readableInfo(book: DownloadedBook): DownloadInfo? {
+        val file = book.filePath?.let(::File)?.takeIf { it.isFile } ?: return null
+        return DownloadInfo(book.itemId, DownloadStatus.COMPLETED, 100f, file.length())
     }
 
     private fun aggregate(book: DownloadedBook, parts: Map<String, Download>, pending: Set<String>, notMet: Int): DownloadInfo? {
@@ -244,6 +341,7 @@ class DownloadRepository(
         const val ACTIVE_POLL_MS = 1_000L
         const val IDLE_POLL_MS = 4_000L
         const val COVER_HEIGHT_PX = 800
+        const val PROGRESS_STEP_BYTES = 256 * 1024L
 
         /** Stop reason for a Wi-Fi-only part held back while another book downloads over mobile data. */
         const val STOP_REASON_WAITING_FOR_WIFI = 1

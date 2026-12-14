@@ -34,6 +34,10 @@ data class DownloadedBook(
     val downloadedAtEpochMs: Long,
     /** The user chose to download over mobile data; otherwise the download waits for Wi-Fi. */
     val allowMetered: Boolean = false,
+    /** For an ebook or comic: its [dk.azp.jellybook.data.model.ReadingFormat] name, and the file it was saved to. */
+    val format: String? = null,
+    val filePath: String? = null,
+    val fileSizeBytes: Long? = null,
 )
 
 @Serializable
