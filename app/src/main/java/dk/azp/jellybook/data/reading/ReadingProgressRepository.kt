@@ -49,6 +49,18 @@ class ReadingProgressRepository(
 
     suspend fun sync(itemId: String) = syncMutex.withLock { syncLocked(setOf(itemId)) }
 
+    /**
+     * Marks a book read to the end, or not started. Finished keeps the place it was left at, so opening it again goes
+     * there; not started forgets the place, so it opens on the first page. Jellyfin's played flag follows either way.
+     */
+    suspend fun setFinished(itemId: String, finished: Boolean) {
+        val locator = if (finished) store.get(itemId)?.locator.orEmpty() else ""
+        save(itemId, locator, if (finished) 1f else 0f)
+        sync(itemId)
+        // Syncing marks a finished book played; nothing there unmarks one.
+        if (!finished) setPlayed(itemId, played = false)
+    }
+
     suspend fun flushPending() = syncMutex.withLock {
         val ids = store.pending().map { it.itemId }.toSet()
         if (ids.isNotEmpty()) syncLocked(ids)
@@ -105,6 +117,16 @@ class ReadingProgressRepository(
                 .forEach { markPlayed(session.serverUrl, session.userId, it.itemId) }
         } catch (e: IOException) {
             Log.w(TAG, "Reading position sync deferred", e)
+        }
+    }
+
+    private suspend fun setPlayed(itemId: String, played: Boolean) {
+        val session = sessionStore.currentSession() ?: return
+        if (!connectivity.isOnline()) return
+        try {
+            client.updateUserData(session.serverUrl, session.userId, itemId, UpdateUserItemDataDto(played = played))
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not mark $itemId as unread", e)
         }
     }
 

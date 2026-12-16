@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import dk.azp.jellybook.AppContainer
 import dk.azp.jellybook.data.chapters.Chapter
-import dk.azp.jellybook.data.chapters.ChapterResult
 import dk.azp.jellybook.data.downloads.DownloadInfo
 import dk.azp.jellybook.data.local.BookList
 import dk.azp.jellybook.data.local.Bookmark
@@ -187,7 +186,7 @@ class BookViewModel(private val container: AppContainer, private val bookId: Str
 
     fun createListWithThisBook(name: String) {
         viewModelScope.launch {
-            container.bookListRepository.create(name, firstBookId = bookId)
+            container.bookListRepository.create(name, bookIds = listOf(bookId))
             stateFlow.update { it.copy(message = "Added to $name") }
         }
     }
@@ -227,18 +226,10 @@ class BookViewModel(private val container: AppContainer, private val bookId: Str
                     awaitingConflict = start is ProgressRepository.StartPosition.Conflict,
                 )
             }
-            val chapters = chaptersFor(book)
+            val chapters = container.chaptersFor(book)
             stateFlow.update { it.copy(chapters = chapters.chapters, chapterNote = chapters.note, chapterTrace = chapters.trace) }
             launch { container.bookmarkRepository.sync(bookId) }
         }
-    }
-
-    /** A multi-file book gets its chapters from the files themselves; a single file may need its markers parsed. */
-    private suspend fun chaptersFor(book: Book): ChapterResult {
-        val firstPart = book.parts.firstOrNull() ?: return ChapterResult(emptyList())
-        if (book.isMultiPart) return ChapterResult(book.serverChapters)
-        val mediaUri = container.mediaItemFactory.mediaUri(firstPart.itemId) ?: return ChapterResult(book.serverChapters)
-        return container.chapterRepository.chaptersFor(book, mediaUri)
     }
 
     private fun startPosition(): Long {

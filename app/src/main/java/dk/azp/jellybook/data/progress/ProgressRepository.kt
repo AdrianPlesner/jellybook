@@ -78,6 +78,7 @@ class ProgressRepository(
                 adoptRemote(book, remote)
                 StartPosition.Resolved(remote.effectivePositionMs(duration))
             }
+
             !local.pendingSync -> {
                 if (serverUnchanged(local, remote, duration)) {
                     StartPosition.Resolved(local.positionMs)
@@ -86,10 +87,12 @@ class ProgressRepository(
                     StartPosition.Resolved(remote.effectivePositionMs(duration))
                 }
             }
+
             serverUnchanged(local, remote, duration) || near(remote.effectivePositionMs(duration), local.positionMs) -> {
                 sessionStore.currentSession()?.let { session -> runCatching { pushLocal(session, book, local) } }
                 StartPosition.Resolved(local.positionMs)
             }
+
             else -> {
                 val conflict = conflictOf(local, remote, duration)
                 progressStore.addConflict(conflict)
@@ -129,8 +132,8 @@ class ProgressRepository(
                 val remote = book.remoteProgress()
                 val duration = if (book.durationMs > 0) book.durationMs else local.durationMs
                 val compatible = remote == null ||
-                    serverUnchanged(local, remote, duration) ||
-                    near(remote.effectivePositionMs(duration), local.positionMs)
+                        serverUnchanged(local, remote, duration) ||
+                        near(remote.effectivePositionMs(duration), local.positionMs)
                 if (compatible) {
                     pushLocal(session, book, local)
                 } else {
@@ -168,6 +171,39 @@ class ProgressRepository(
         }
         progressStore.removeConflict(bookId)
         appliedCheckpoints.tryEmit(AppliedCheckpoint(bookId, chosen))
+    }
+
+    /**
+     * Marks a book listened to the end, or not started. The user is deciding rather than reporting a position, so this
+     * replaces what either side held and drops any conflict waiting for an answer. Offline, it is pushed later like any
+     * other position.
+     */
+    suspend fun setFinished(book: Book, finished: Boolean) = syncMutex.withLock {
+        val previous = progressStore.get(book.id)
+        val duration = if (book.durationMs > 0) book.durationMs else previous?.durationMs ?: 0L
+        val entry = LocalProgress(
+            itemId = book.id,
+            title = book.title,
+            author = book.author,
+            imageTag = book.imageTag,
+            imageItemId = book.imageItemId,
+            positionMs = if (finished) duration else 0L,
+            durationMs = duration,
+            // Not now: marking is not listening, and the newest entry is what the mini player offers to resume.
+            updatedAtEpochMs = previous?.updatedAtEpochMs ?: 0L,
+            finished = finished,
+            pendingSync = true,
+            serverPositionMs = previous?.serverPositionMs,
+        )
+        progressStore.save(entry)
+        progressStore.removeConflict(book.id)
+        val session = sessionStore.currentSession() ?: return@withLock
+        if (!connectivity.isOnline() || book.parts.isEmpty()) return@withLock
+        try {
+            pushLocal(session, book, entry)
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not mark ${book.title}; will retry when online", e)
+        }
     }
 
     suspend fun clearLocalData() = progressStore.clear()
@@ -234,8 +270,11 @@ class ProgressRepository(
      */
     private suspend fun pushLocal(session: ServerSession, book: Book, local: LocalProgress) {
         val split = book.toPartPosition(local.positionMs)
+        // Back at the very start: every part is unplayed again, which writing a position alone would not undo.
+        val restart = !local.finished && local.positionMs == 0L
         for (part in book.parts) {
             when {
+                restart -> resetPosition(session, part.itemId)
                 local.finished || part.index < split.partIndex -> writePosition(session, part.itemId, 0, played = true)
                 part.index == split.partIndex -> writePosition(session, part.itemId, split.offsetMs, played = false)
                 else -> Unit
@@ -255,6 +294,11 @@ class ProgressRepository(
             val stopInfo = PlaybackStopInfo(itemId, null, UUID.randomUUID().toString(), positionMs.msToTicks())
             client.reportPlaybackStopped(session.serverUrl, stopInfo)
         }
+    }
+
+    private suspend fun resetPosition(session: ServerSession, itemId: String) {
+        val result = client.updateUserData(session.serverUrl, session.userId, itemId, UpdateUserItemDataDto(playbackPositionTicks = 0, played = false))
+        if (result == null) client.reportPlaybackStopped(session.serverUrl, PlaybackStopInfo(itemId, null, UUID.randomUUID().toString(), 0))
     }
 
     private suspend fun adoptRemote(book: Book, remote: RemoteProgress) {

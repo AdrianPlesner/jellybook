@@ -24,6 +24,7 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -70,7 +71,7 @@ class DownloadRepository(
     private val sessionStore: SessionStore,
     private val httpClient: OkHttpClient,
     private val connectivity: Connectivity,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
 
     private val partDownloads = MutableStateFlow<Map<String, Download>>(emptyMap())
@@ -79,6 +80,7 @@ class DownloadRepository(
     private val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
     private val readingDir = File(context.filesDir, "reading").apply { mkdirs() }
     private val readableFetches = MutableStateFlow<Map<String, DownloadInfo>>(emptyMap())
+    private val readableJobs = mutableMapOf<String, Job>()
 
     val offlineBooks: Flow<List<Book>> = catalog.downloadedBooks.map { list -> list.sortedBy { it.title }.map { it.toBook() } }
 
@@ -246,7 +248,31 @@ class DownloadRepository(
         target
     }
 
+    /**
+     * Fetches an ebook or comic in the background, as opening it would. With [allowMetered] false it waits for Wi-Fi first.
+     * Unlike an audiobook the wait is not kept across a restart of the app; opening the book still fetches it.
+     */
+    fun queueReadable(book: Book, allowMetered: Boolean) {
+        if (book.format == null || readableFile(book) != null || readableJobs.containsKey(book.id)) return
+        readableJobs[book.id] = scope.launch {
+            try {
+                if (!allowMetered && connectivity.isMetered()) {
+                    readableFetches.update { it + (book.id to DownloadInfo(book.id, DownloadStatus.WAITING_FOR_WIFI, 0f, 0L)) }
+                    connectivity.metered.first { metered -> !metered }
+                }
+                fetchReadable(book) { _, _ -> }
+            } catch (e: IOException) {
+                Log.w(TAG, "Could not download ${book.title}", e)
+                readableFetches.update { it + (book.id to DownloadInfo(book.id, DownloadStatus.FAILED, 0f, 0L)) }
+            } finally {
+                readableJobs.remove(book.id)
+            }
+        }
+    }
+
     suspend fun removeDownload(bookId: String) {
+        readableJobs.remove(bookId)?.cancel()
+        readableFetches.update { it - bookId }
         val stored = catalog.downloadedBook(bookId)
         if (stored?.format != null) {
             withContext(Dispatchers.IO) {

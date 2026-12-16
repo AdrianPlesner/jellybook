@@ -51,9 +51,11 @@ class ProgressStore(context: Context) {
 
     suspend fun pending(): List<LocalProgress> = progress.read().filter { it.pendingSync }
 
+    /** Keeps the newest [MAX_ENTRIES], but never drops one the server has not seen yet. */
     suspend fun save(entry: LocalProgress) {
         progress.update { list ->
-            (list.filterNot { it.itemId == entry.itemId } + entry).sortedByDescending { it.updatedAtEpochMs }.take(MAX_ENTRIES)
+            val sorted = (list.filterNot { it.itemId == entry.itemId } + entry).sortedByDescending { it.updatedAtEpochMs }
+            sorted.take(MAX_ENTRIES) + sorted.drop(MAX_ENTRIES).filter { it.pendingSync }
         }
     }
 
