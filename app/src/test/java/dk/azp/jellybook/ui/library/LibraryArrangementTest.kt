@@ -1,6 +1,7 @@
 package dk.azp.jellybook.ui.library
 
 import dk.azp.jellybook.data.model.Book
+import dk.azp.jellybook.data.model.ReadingFormat
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -118,6 +119,36 @@ class LibraryArrangementTest {
         assertEquals(listOf("New one", "Old one"), sections.single().entries.map { it.book.title })
     }
 
+    @Test
+    fun eachFormatLandsInItsOwnTab() {
+        assertEquals(LibraryTab.AUDIOBOOKS, LibraryTab.of(book("Heard", format = null)))
+        assertEquals(LibraryTab.EBOOKS, LibraryTab.of(book("Novel", format = ReadingFormat.EPUB)))
+        assertEquals(LibraryTab.EBOOKS, LibraryTab.of(book("Paper", format = ReadingFormat.PDF)))
+        assertEquals(LibraryTab.COMICS, LibraryTab.of(book("Zip", format = ReadingFormat.CBZ)))
+        assertEquals(LibraryTab.COMICS, LibraryTab.of(book("Rar", format = ReadingFormat.CBR)))
+    }
+
+    @Test
+    fun theAllTabIncludesEveryKind() {
+        val books = listOf(book("A", format = null), book("B", format = ReadingFormat.EPUB), book("C", format = ReadingFormat.CBZ))
+
+        assertEquals(books, books.filter(LibraryTab.ALL::includes))
+        assertEquals(listOf("C"), books.filter(LibraryTab.COMICS::includes).map { it.title })
+    }
+
+    @Test
+    fun aLibraryOfOneKindShowsNoTabs() {
+        assertEquals(emptyList<LibraryTab>(), tabsFor(emptyList()))
+        assertEquals(emptyList<LibraryTab>(), tabsFor(listOf(book("A", format = null), book("B", format = null))))
+    }
+
+    @Test
+    fun onlyKindsInTheLibraryGetATab() {
+        val tabs = tabsFor(listOf(book("Comic", format = ReadingFormat.CBR), book("Audio", format = null)))
+
+        assertEquals(listOf(LibraryTab.ALL, LibraryTab.AUDIOBOOKS, LibraryTab.COMICS), tabs)
+    }
+
     private fun entry(
         title: String,
         author: String? = "Ada Lovelace",
@@ -144,5 +175,20 @@ class LibraryArrangementTest {
         isFinished = isFinished,
         lastPlayedEpochMs = lastPlayedEpochMs,
         download = null,
+    )
+
+    private fun book(title: String, format: ReadingFormat?) = Book(
+        id = title,
+        title = title,
+        author = null,
+        overview = null,
+        imageItemId = title,
+        imageTag = null,
+        productionYear = null,
+        releaseDateEpochMs = null,
+        parts = emptyList(),
+        serverChapters = emptyList(),
+        isOfflineCopy = false,
+        format = format,
     )
 }

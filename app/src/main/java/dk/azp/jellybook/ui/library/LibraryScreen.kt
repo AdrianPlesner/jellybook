@@ -46,8 +46,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -105,6 +107,11 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         val grouping: LibraryGrouping = LibraryGrouping.NONE,
         val lists: List<BookList> = emptyList(),
         val selectedList: BookList? = null,
+        /** Empty when the library holds only one kind of book. */
+        val tabs: List<LibraryTab> = emptyList(),
+        /** How many books each tab holds, under the current list and search. */
+        val tabCounts: Map<LibraryTab, Int> = emptyMap(),
+        val tab: LibraryTab = LibraryTab.ALL,
     )
 
     private class Meta(
@@ -115,7 +122,12 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         val debugMode: Boolean,
     )
 
-    private class ViewPreferences(val sort: LibrarySort, val grouping: LibraryGrouping, val selectedListId: String?)
+    private class ViewPreferences(
+        val sort: LibrarySort,
+        val grouping: LibraryGrouping,
+        val selectedListId: String?,
+        val tab: LibraryTab,
+    )
 
     private class Surroundings(
         val meta: Meta,
@@ -144,11 +156,13 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         container.sessionStore.librarySort,
         container.sessionStore.libraryGrouping,
         container.sessionStore.selectedListId,
-    ) { sort, grouping, listId ->
+        container.sessionStore.libraryTab,
+    ) { sort, grouping, listId, tab ->
         ViewPreferences(
             sort = LibrarySort.entries.firstOrNull { it.name == sort } ?: LibrarySort.RECENT,
             grouping = LibraryGrouping.entries.firstOrNull { it.name == grouping } ?: LibraryGrouping.NONE,
             selectedListId = listId,
+            tab = LibraryTab.entries.firstOrNull { it.name == tab } ?: LibraryTab.ALL,
         )
     }
 
@@ -169,9 +183,14 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         surroundings,
     ) { bookList, search, progress, downloads, around ->
         val selected = around.lists.firstOrNull { it.id == around.view.selectedListId }
-        val entries = bookList
+        // Tabs follow the whole library, not the search, so they stay put while typing.
+        val tabs = tabsFor(bookList)
+        val tab = around.view.tab.takeIf { it in tabs } ?: LibraryTab.ALL
+        val candidates = bookList
             .filter { book -> selected == null || book.id in selected.bookIds }
             .filter { book -> matches(book, search) }
+        val entries = candidates
+            .filter(tab::includes)
             .map { book ->
                 if (book.isReadable) {
                     readingEntry(book, around.reading[book.id], downloads[book.id])
@@ -192,6 +211,9 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             grouping = around.view.grouping,
             lists = around.lists,
             selectedList = selected,
+            tabs = tabs,
+            tabCounts = tabs.associateWith { option -> candidates.count(option::includes) },
+            tab = tab,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), State())
 
@@ -241,6 +263,10 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setGrouping(grouping: LibraryGrouping) {
         viewModelScope.launch { container.sessionStore.setLibraryGrouping(grouping.name) }
+    }
+
+    fun selectTab(tab: LibraryTab) {
+        viewModelScope.launch { container.sessionStore.setLibraryTab(tab.name) }
     }
 
     fun selectList(listId: String?) {
@@ -312,7 +338,7 @@ fun LibraryScreen(container: AppContainer, onOpenBook: (Book) -> Unit, bottomBar
     val listState = rememberLazyListState()
 
     // Changing the order or the filter rebuilds the list, so start at the top rather than at the old offset.
-    LaunchedEffect(state.sort, state.grouping, state.selectedList?.id) {
+    LaunchedEffect(state.sort, state.grouping, state.selectedList?.id, state.tab) {
         if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
             listState.scrollToItem(0)
         }
@@ -408,13 +434,16 @@ fun LibraryScreen(container: AppContainer, onOpenBook: (Book) -> Unit, bottomBar
         bottomBar = bottomBar,
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (state.tabs.isNotEmpty()) {
+                KindTabs(tabs = state.tabs, counts = state.tabCounts, selected = state.tab, onSelect = viewModel::selectTab)
+            }
             if (state.isOffline) {
                 OfflineBanner()
             }
             OutlinedTextField(
                 value = state.query,
                 onValueChange = viewModel::search,
-                placeholder = { Text("Search title or author") },
+                placeholder = { Text(searchHint(state.tab)) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -430,7 +459,7 @@ fun LibraryScreen(container: AppContainer, onOpenBook: (Book) -> Unit, bottomBar
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 
                 state.error != null && state.sections.isEmpty() -> ErrorState(state.error ?: "", onRetry = viewModel::refresh)
-                state.sections.isEmpty() -> EmptyState(state.query.isNotBlank(), state.selectedList)
+                state.sections.isEmpty() -> EmptyState(state.query.isNotBlank(), state.selectedList, state.tab)
                 else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     state.sections.forEach { section ->
                         section.title?.let { title ->
@@ -509,6 +538,32 @@ private fun SortMenu(
             )
         }
     }
+}
+
+@Composable
+private fun KindTabs(tabs: List<LibraryTab>, counts: Map<LibraryTab, Int>, selected: LibraryTab, onSelect: (LibraryTab) -> Unit) {
+    PrimaryScrollableTabRow(selectedTabIndex = tabs.indexOf(selected).coerceAtLeast(0), edgePadding = 8.dp) {
+        tabs.forEach { tab ->
+            Tab(
+                selected = tab == selected,
+                onClick = { onSelect(tab) },
+                selectedContentColor = MaterialTheme.colorScheme.primary,
+                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(tab.label, maxLines = 1)
+                        Spacer(Modifier.width(6.dp))
+                        Text("${counts[tab] ?: 0}", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                },
+            )
+        }
+    }
+}
+
+private fun searchHint(tab: LibraryTab): String = when (tab) {
+    LibraryTab.ALL -> "Search title or author"
+    else -> "Search ${tab.label.lowercase()} by title or author"
 }
 
 @Composable
@@ -600,9 +655,11 @@ private fun ErrorState(message: String, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun EmptyState(isSearching: Boolean, selectedList: BookList?) {
+private fun EmptyState(isSearching: Boolean, selectedList: BookList?, tab: LibraryTab) {
+    val kind = if (tab == LibraryTab.ALL) "books" else tab.label.lowercase()
     val message = when {
-        isSearching -> "No books match your search."
+        isSearching -> "No $kind match your search."
+        selectedList != null && tab != LibraryTab.ALL -> "This list has no $kind."
         selectedList != null -> "This list is empty. Open a book and use \"Add to list\" to put it here."
         else -> "No books found. Add a library with content type \"Books\" in Jellyfin."
     }

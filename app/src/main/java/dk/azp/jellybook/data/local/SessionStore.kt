@@ -38,6 +38,9 @@ class SessionStore(context: Context) {
 
     val selectedListId: Flow<String?> = dataStore.data.map { it[SELECTED_LIST_ID] }
 
+    /** Which kind of book the library shows: all of them, or only audiobooks, ebooks or comics. */
+    val libraryTab: Flow<String?> = dataStore.data.map { it[LIBRARY_TAB] }
+
     suspend fun currentSession(): ServerSession? = dataStore.data.first().toSession()
 
     suspend fun deviceId(): String {
@@ -89,6 +92,10 @@ class SessionStore(context: Context) {
         dataStore.edit { prefs -> if (listId == null) prefs.remove(SELECTED_LIST_ID) else prefs[SELECTED_LIST_ID] = listId }
     }
 
+    suspend fun setLibraryTab(tab: String) {
+        dataStore.edit { prefs -> prefs[LIBRARY_TAB] = tab }
+    }
+
     private fun Preferences.toSession(): ServerSession? {
         val serverUrl = this[SERVER_URL] ?: return null
         val token = this[ACCESS_TOKEN] ?: return null
@@ -114,5 +121,6 @@ class SessionStore(context: Context) {
         val LIBRARY_SORT = stringPreferencesKey("library_sort")
         val LIBRARY_GROUPING = stringPreferencesKey("library_grouping")
         val SELECTED_LIST_ID = stringPreferencesKey("selected_list_id")
+        val LIBRARY_TAB = stringPreferencesKey("library_tab")
     }
 }
