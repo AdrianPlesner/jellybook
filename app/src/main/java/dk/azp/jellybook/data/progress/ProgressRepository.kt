@@ -10,11 +10,13 @@ import dk.azp.jellybook.data.jellyfin.PlaybackStopInfo
 import dk.azp.jellybook.data.jellyfin.UpdateUserItemDataDto
 import dk.azp.jellybook.data.jellyfin.msToTicks
 import dk.azp.jellybook.data.local.LocalProgress
+import dk.azp.jellybook.data.local.OpenPlaySession
 import dk.azp.jellybook.data.local.ProgressConflict
 import dk.azp.jellybook.data.local.ProgressStore
 import dk.azp.jellybook.data.local.ServerSession
 import dk.azp.jellybook.data.local.SessionStore
 import dk.azp.jellybook.data.model.Book
+import dk.azp.jellybook.data.model.PartPosition
 import dk.azp.jellybook.data.model.PlaybackTarget
 import dk.azp.jellybook.data.model.RemoteProgress
 import java.io.IOException
@@ -166,12 +168,18 @@ class ProgressRepository(
         val chosen = if (keepLocal) conflict.localPositionMs else conflict.serverPositionMs
         val now = System.currentTimeMillis()
         if (keepLocal) {
-            // Seen and overruled: recording the server's position as the known one makes every later sync push over it,
-            // rather than finding the same difference and asking again.
-            progressStore.update(bookId) { entry -> entry.copy(pendingSync = true, serverPositionMs = conflict.serverPositionMs) }
+            // Seen and overruled: a later sync that finds the server still there pushes over it rather than asking again.
+            progressStore.update(bookId) { entry -> entry.copy(pendingSync = true, overruledServerPositionMs = conflict.serverPositionMs) }
         } else {
             progressStore.update(bookId) { entry ->
-                entry.copy(positionMs = chosen, updatedAtEpochMs = now, finished = false, pendingSync = false, serverPositionMs = chosen)
+                entry.copy(
+                    positionMs = chosen,
+                    updatedAtEpochMs = now,
+                    finished = false,
+                    pendingSync = false,
+                    serverPositionMs = chosen,
+                    overruledServerPositionMs = null,
+                )
             }
         }
         progressStore.removeConflict(bookId)
@@ -214,6 +222,8 @@ class ProgressRepository(
             finished = finished,
             pendingSync = true,
             serverPositionMs = previous?.serverPositionMs,
+            overruledServerPositionMs = previous?.overruledServerPositionMs,
+            openSession = previous?.openSession,
         )
         progressStore.save(entry)
         progressStore.removeConflict(book.id)
@@ -242,7 +252,15 @@ class ProgressRepository(
             try {
                 pushLive(session, target, playSessionId, positionInPartMs, kind)
                 // A newer position saved meanwhile without being sent (the network dropped) still needs sending.
-                progressStore.update(target.bookId) { it.copy(pendingSync = it.positionMs != bookPosition, serverPositionMs = bookPosition) }
+                progressStore.update(target.bookId) {
+                    it.copy(
+                        pendingSync = it.positionMs != bookPosition,
+                        serverPositionMs = bookPosition,
+                        overruledServerPositionMs = null,
+                        // A start or heartbeat that got through leaves the session open on the server until its stop does.
+                        openSession = if (kind in OPENS_SESSION) OpenPlaySession(target.partItemId, playSessionId) else null,
+                    )
+                }
             } catch (e: IOException) {
                 Log.w(TAG, "Progress report failed; will retry when online", e)
             }
@@ -267,6 +285,8 @@ class ProgressRepository(
                 finished = kind == ReportKind.BOOK_FINISHED,
                 pendingSync = true,
                 serverPositionMs = previous?.serverPositionMs,
+                overruledServerPositionMs = previous?.overruledServerPositionMs,
+                openSession = previous?.openSession,
             ),
         )
         latestReport += 1
@@ -307,6 +327,7 @@ class ProgressRepository(
         val split = book.toPartPosition(local.positionMs)
         // Back at the very start: every part is unplayed again, which writing a position alone would not undo.
         val restart = !local.finished && local.positionMs == 0L
+        local.openSession?.let { open -> closeSession(session, book, open, local, split) }
         for (part in book.parts) {
             when {
                 restart -> resetPosition(session, part.itemId)
@@ -315,7 +336,24 @@ class ProgressRepository(
                 else -> Unit
             }
         }
-        progressStore.update(local.itemId) { it.copy(pendingSync = false, serverPositionMs = local.positionMs) }
+        progressStore.update(local.itemId) {
+            it.copy(
+                pendingSync = false,
+                serverPositionMs = local.positionMs,
+                overruledServerPositionMs = null,
+                openSession = null
+            )
+        }
+    }
+
+    /**
+     * Stops a session the server still holds open, at this device's position, so the server does not later close it by
+     * itself with the stale position it last heard. The positions written after this set every part's final state.
+     */
+    private suspend fun closeSession(session: ServerSession, book: Book, open: OpenPlaySession, local: LocalProgress, split: PartPosition) {
+        val part = book.parts.firstOrNull { it.itemId == open.partItemId } ?: return
+        val positionMs = Checkpoints.closingPositionMs(part.index, part.durationMs, split, finished = local.finished)
+        client.reportPlaybackStopped(session.serverUrl, PlaybackStopInfo(open.partItemId, null, open.playSessionId, positionMs.msToTicks()))
     }
 
     private suspend fun writePosition(session: ServerSession, itemId: String, positionMs: Long, played: Boolean) {
@@ -370,5 +408,8 @@ class ProgressRepository(
 
         /** Reports that only restate a position; a newer one makes them pointless. */
         val SUPERSEDABLE = setOf(ReportKind.PROGRESS, ReportKind.PAUSE)
+
+        /** Reports after which the server holds the session open; the others stop it. */
+        val OPENS_SESSION = setOf(ReportKind.START, ReportKind.PROGRESS, ReportKind.PAUSE)
     }
 }

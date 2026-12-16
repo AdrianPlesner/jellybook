@@ -1,7 +1,9 @@
 package dk.azp.jellybook.data.progress
 
 import dk.azp.jellybook.data.local.LocalProgress
+import dk.azp.jellybook.data.model.PartPosition
 import dk.azp.jellybook.data.model.RemoteProgress
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,17 +67,55 @@ class CheckpointsTest {
         assertTrue(Checkpoints.serverUnchanged(local, remote(0), duration))
     }
 
-    /** Keeping this device's position records the server's as known, so the next sync must not ask again. */
+    /** The user kept this device's 7:00 over the server's 9:00 while offline; the next sync pushes without asking. */
     @Test
-    fun aServerPositionOverruledByTheUserIsPushedOver() {
-        val afterChoosing = local(position = 7 * MINUTE, known = 9 * MINUTE)
+    fun aServerStillAtTheOverruledPositionIsPushedOver() {
+        val afterChoosing = local(position = 7 * MINUTE, known = 6 * MINUTE, overruled = 9 * MINUTE)
 
         assertTrue(Checkpoints.canPush(afterChoosing, remote(9 * MINUTE), duration))
     }
 
+    @Test
+    fun listeningOnAfterChoosingStillPushesOverTheOverruledPosition() {
+        val listenedOn = local(position = 7 * MINUTE + 40 * SECOND, known = 6 * MINUTE, overruled = 9 * MINUTE)
+
+        assertTrue(Checkpoints.canPush(listenedOn, remote(9 * MINUTE), duration))
+        // A report from that listening that reached the server with its reply lost is still this device's own.
+        assertTrue(Checkpoints.canPush(listenedOn, remote(7 * MINUTE + 20 * SECOND), duration))
+    }
+
+    /** The answer covered the server's 9:00 only; the server moving again before the push lands is a new conflict. */
+    @Test
+    fun theServerMovingAfterTheAnswerAsksAgain() {
+        val afterChoosing = local(position = 7 * MINUTE, known = 6 * MINUTE, overruled = 9 * MINUTE)
+
+        assertFalse(Checkpoints.canPush(afterChoosing, remote(8 * MINUTE), duration))
+        assertFalse(Checkpoints.canPush(afterChoosing, remote(11 * MINUTE), duration))
+    }
+
+    /** Once the kept position reached the server, the answer is used up and the next difference asks as usual. */
+    @Test
+    fun aLaterConflictAfterTheAnswerSyncedAsks() {
+        val synced = local(position = 8 * MINUTE, known = 7 * MINUTE)
+
+        assertFalse(Checkpoints.canPush(synced, remote(9 * MINUTE), duration))
+    }
+
+    /** A session left open on the 3rd of five 3-minute parts, closed while the device pushes 7:30 (the 3rd part, 1:30 in). */
+    @Test
+    fun anOpenSessionIsClosedAtTheDevicesPositionInItsPart() {
+        val split = PartPosition(partIndex = 2, offsetMs = 90 * SECOND)
+        val part = 3 * MINUTE
+
+        assertEquals(90 * SECOND, Checkpoints.closingPositionMs(2, part, split, finished = false))
+        assertEquals(part, Checkpoints.closingPositionMs(1, part, split, finished = false))
+        assertEquals(0L, Checkpoints.closingPositionMs(3, part, split, finished = false))
+        assertEquals(part, Checkpoints.closingPositionMs(3, part, split, finished = true))
+    }
+
     private fun remote(positionMs: Long) = RemoteProgress(positionMs, played = false, lastPlayedEpochMs = null)
 
-    private fun local(position: Long, known: Long?) = LocalProgress(
+    private fun local(position: Long, known: Long?, overruled: Long? = null) = LocalProgress(
         itemId = "book",
         title = "Book",
         positionMs = position,
@@ -83,6 +123,7 @@ class CheckpointsTest {
         updatedAtEpochMs = 0,
         pendingSync = true,
         serverPositionMs = known,
+        overruledServerPositionMs = overruled,
     )
 
     private companion object {

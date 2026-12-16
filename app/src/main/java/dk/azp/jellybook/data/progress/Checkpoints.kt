@@ -1,6 +1,7 @@
 package dk.azp.jellybook.data.progress
 
 import dk.azp.jellybook.data.local.LocalProgress
+import dk.azp.jellybook.data.model.PartPosition
 import dk.azp.jellybook.data.model.RemoteProgress
 import kotlin.math.abs
 
@@ -21,7 +22,8 @@ object Checkpoints {
         remote == null ||
                 serverUnchanged(local, remote, durationMs) ||
                 near(remote.effectivePositionMs(durationMs), local.positionMs) ||
-                withinOwnListening(local, remote)
+                withinOwnListening(local, remote) ||
+                stillOverruled(local, remote, durationMs)
 
     /**
      * True when the server still holds what this device last wrote. Jellyfin rounds audiobook positions inside the first
@@ -47,6 +49,23 @@ object Checkpoints {
         val low = minOf(known, local.positionMs) - TOLERANCE_MS
         val high = maxOf(known, local.positionMs) + TOLERANCE_MS
         return remote.positionMs in low..high
+    }
+
+    /** True when the server still holds the position the user already chose to replace with this device's. */
+    fun stillOverruled(local: LocalProgress, remote: RemoteProgress, durationMs: Long): Boolean {
+        val overruled = local.overruledServerPositionMs ?: return false
+        return near(remote.effectivePositionMs(durationMs), overruled)
+    }
+
+    /**
+     * Where to stop a session left open on part [partIndex], given the book position [split] this device is pushing: the
+     * part's end when the book has moved past it, the position itself inside it, and its start when the book went back
+     * before it.
+     */
+    fun closingPositionMs(partIndex: Int, partDurationMs: Long, split: PartPosition, finished: Boolean): Long = when {
+        finished || partIndex < split.partIndex -> partDurationMs
+        partIndex == split.partIndex -> split.offsetMs
+        else -> 0L
     }
 
     fun near(a: Long, b: Long): Boolean = abs(a - b) <= TOLERANCE_MS

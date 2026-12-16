@@ -23,7 +23,22 @@ data class LocalProgress(
     val finished: Boolean = false,
     val pendingSync: Boolean = false,
     val serverPositionMs: Long? = null,
+    /**
+     * A server position the user chose to replace with this device's in a conflict, until that push lands. A server still
+     * there is overwritten without asking again; anything else it moved to since is a new conflict.
+     */
+    val overruledServerPositionMs: Long? = null,
+    /**
+     * A play session the server still holds open because its stop never got through, typically because the connection
+     * dropped mid-listen. Jellyfin closes such a session by itself after some minutes of silence and saves the last position
+     * it heard as the book's progress, undoing whatever was synced since. The next sync closes it with this device's.
+     */
+    val openSession: OpenPlaySession? = null,
 )
+
+/** A play session as the server knows it: the part being played and the session's id. */
+@Serializable
+data class OpenPlaySession(val partItemId: String, val playSessionId: String)
 
 @Serializable
 data class ProgressConflict(

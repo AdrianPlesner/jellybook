@@ -46,7 +46,9 @@ class ProgressReporter(
     }
 
     override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-        val sameItem = oldPosition.mediaItemIndex == newPosition.mediaItemIndex
+        // Only a jump inside the same file moves the position being reported. Moving to another file, or another book
+        // replacing this one (which sits at the same index), leaves the old file's last position for its stop report.
+        val sameItem = oldPosition.mediaItem?.mediaId == newPosition.mediaItem?.mediaId
         lastPositionMs = if (sameItem) newPosition.positionMs else oldPosition.positionMs
     }
 
