@@ -33,6 +33,32 @@ enum class LibraryGrouping(val label: String) {
     AUTHOR("Author"),
 }
 
+/** The tabs along the top of the library: everything, or one kind of book. */
+enum class LibraryTab(val label: String) {
+    ALL("All"),
+    AUDIOBOOKS("Audiobooks"),
+    EBOOKS("Ebooks"),
+    COMICS("Comics"),
+    ;
+
+    fun includes(book: Book): Boolean = this == ALL || this == of(book)
+
+    companion object {
+
+        /** The kind of a book: listened to, read as text, or read as pages of pictures. A PDF counts as an ebook. */
+        fun of(book: Book): LibraryTab {
+            val format = book.format ?: return AUDIOBOOKS
+            return if (format.isComic) COMICS else EBOOKS
+        }
+    }
+}
+
+/** The tabs worth showing for a library: none when it holds only one kind of book, since a lone tab filters nothing. */
+fun tabsFor(books: List<Book>): List<LibraryTab> {
+    val kinds = books.mapTo(mutableSetOf(), LibraryTab::of)
+    return if (kinds.size < 2) emptyList() else listOf(LibraryTab.ALL) + LibraryTab.entries.filter { it in kinds }
+}
+
 const val UNKNOWN_AUTHOR = "Unknown author"
 
 /** Orders the library and, when asked, breaks it into sections. Pure, so the ordering can be tested on its own. */
