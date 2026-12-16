@@ -17,6 +17,8 @@ import dk.azp.jellybook.data.BookRepository
 import dk.azp.jellybook.data.Connectivity
 import dk.azp.jellybook.data.bookmarks.BookmarkRepository
 import dk.azp.jellybook.data.chapters.ChapterRepository
+import dk.azp.jellybook.data.chapters.ChapterResult
+import dk.azp.jellybook.data.model.Book
 import dk.azp.jellybook.data.downloads.DownloadRepository
 import dk.azp.jellybook.data.jellyfin.JellyfinAuthInterceptor
 import dk.azp.jellybook.data.jellyfin.JellyfinClient
@@ -106,6 +108,14 @@ class AppContainer(context: Context) {
     val imageLoader: ImageLoader = ImageLoader.Builder(context)
         .components { add(OkHttpNetworkFetcherFactory(httpClient)) }
         .build()
+
+    /** A multi-file book gets its chapters from the files themselves; a single file may need its markers parsed. */
+    suspend fun chaptersFor(book: Book): ChapterResult {
+        val firstPart = book.parts.firstOrNull() ?: return ChapterResult(emptyList())
+        if (book.isMultiPart) return ChapterResult(book.serverChapters)
+        val mediaUri = mediaItemFactory.mediaUri(firstPart.itemId) ?: return ChapterResult(book.serverChapters)
+        return chapterRepository.chaptersFor(book, mediaUri)
+    }
 
     fun startBackgroundSync() {
         appScope.launch { connectivity.becameAvailable.collect { syncNow() } }

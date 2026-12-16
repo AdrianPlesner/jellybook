@@ -34,6 +34,9 @@ Download the latest APK from the [releases page](https://github.com/AdrianPlesne
   author with a heading and count per author. The choice is remembered.
 - **Custom lists.** Put books into lists of your own and filter the library to one with a tap. Lists are stored on the
   server, so they follow you to another device.
+- **Tabs and selection.** Tabs show all books, or only audiobooks, ebooks or comics. Long-press any book to start a
+  selection, tap more to add or remove them, and act on all of them at once: add to or remove from a list, mark as
+  finished or not started, download, or remove from the device.
 - Playback speed 0.75x to 2x, remembered between sessions.
 
 ### Reading

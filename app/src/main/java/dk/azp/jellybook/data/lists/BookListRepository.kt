@@ -36,11 +36,11 @@ class BookListRepository(
 
     val lists: Flow<List<BookList>> = store.all
 
-    suspend fun create(name: String, firstBookId: String? = null): BookList {
+    suspend fun create(name: String, bookIds: List<String> = emptyList()): BookList {
         val list = BookList(
             id = UUID.randomUUID().toString(),
             name = name.trim().ifBlank { "Untitled list" },
-            bookIds = listOfNotNull(firstBookId),
+            bookIds = bookIds.distinct(),
             updatedAtEpochMs = System.currentTimeMillis(),
         )
         store.upsert(list)
@@ -59,15 +59,18 @@ class BookListRepository(
         sync()
     }
 
-    suspend fun setMembership(listId: String, bookId: String, member: Boolean) {
+    suspend fun setMembership(listId: String, bookId: String, member: Boolean) = setMembership(listId, listOf(bookId), member)
+
+    /** Adds or removes several books in one edit, so a selection costs one sync rather than one per book. */
+    suspend fun setMembership(listId: String, bookIds: Collection<String>, member: Boolean) {
         val existing = store.read().firstOrNull { it.id == listId } ?: return
-        val bookIds = if (member) {
-            if (bookId in existing.bookIds) existing.bookIds else existing.bookIds + bookId
+        val updated = if (member) {
+            existing.bookIds + bookIds.filter { it !in existing.bookIds }.distinct()
         } else {
-            existing.bookIds - bookId
+            existing.bookIds.filter { it !in bookIds }
         }
-        if (bookIds == existing.bookIds) return
-        store.upsert(existing.copy(bookIds = bookIds, updatedAtEpochMs = System.currentTimeMillis()))
+        if (updated == existing.bookIds) return
+        store.upsert(existing.copy(bookIds = updated, updatedAtEpochMs = System.currentTimeMillis()))
         sync()
     }
 
