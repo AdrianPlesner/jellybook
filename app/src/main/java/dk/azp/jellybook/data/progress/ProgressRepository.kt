@@ -19,7 +19,6 @@ import dk.azp.jellybook.data.model.PlaybackTarget
 import dk.azp.jellybook.data.model.RemoteProgress
 import java.io.IOException
 import java.util.UUID
-import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -54,7 +53,15 @@ class ProgressRepository(
 
     enum class ReportKind { START, PROGRESS, PAUSE, STOP, PART_FINISHED, BOOK_FINISHED }
 
+    /** What became of the user's answer to a conflict once the dialog closed. */
+    enum class Resolution { SYNCED, PENDING }
+
     private val syncMutex = Mutex()
+    private val reportOrder = Mutex()
+    private val pushOrder = Mutex()
+
+    @Volatile
+    private var latestReport = 0L
     private val appliedCheckpoints = MutableSharedFlow<AppliedCheckpoint>(extraBufferCapacity = 8)
 
     val conflicts: Flow<List<ProgressConflict>> = progressStore.pendingConflicts
@@ -80,7 +87,7 @@ class ProgressRepository(
             }
 
             !local.pendingSync -> {
-                if (serverUnchanged(local, remote, duration)) {
+                if (Checkpoints.serverUnchanged(local, remote, duration)) {
                     StartPosition.Resolved(local.positionMs)
                 } else {
                     adoptRemote(book, remote)
@@ -88,7 +95,7 @@ class ProgressRepository(
                 }
             }
 
-            serverUnchanged(local, remote, duration) || near(remote.effectivePositionMs(duration), local.positionMs) -> {
+            Checkpoints.canPush(local, remote, duration) -> {
                 sessionStore.currentSession()?.let { session -> runCatching { pushLocal(session, book, local) } }
                 StartPosition.Resolved(local.positionMs)
             }
@@ -131,10 +138,7 @@ class ProgressRepository(
                 val book = bookRepository.book(local.itemId)
                 val remote = book.remoteProgress()
                 val duration = if (book.durationMs > 0) book.durationMs else local.durationMs
-                val compatible = remote == null ||
-                        serverUnchanged(local, remote, duration) ||
-                        near(remote.effectivePositionMs(duration), local.positionMs)
-                if (compatible) {
+                if (Checkpoints.canPush(local, remote, duration)) {
                     pushLocal(session, book, local)
                 } else {
                     progressStore.addConflict(conflictOf(local, remote, duration))
@@ -153,17 +157,18 @@ class ProgressRepository(
         }
     }
 
-    suspend fun resolveConflict(bookId: String, keepLocal: Boolean) {
-        val conflict = progressStore.conflict(bookId) ?: return
+    /**
+     * Applies the user's answer to a conflict. The answer is stored and the conflict cleared before anything touches the
+     * network, so the dialog closes at once even on a poor connection; keeping this device's position then pushes it.
+     */
+    suspend fun resolveConflict(bookId: String, keepLocal: Boolean): Resolution {
+        val conflict = progressStore.conflict(bookId) ?: return Resolution.SYNCED
         val chosen = if (keepLocal) conflict.localPositionMs else conflict.serverPositionMs
         val now = System.currentTimeMillis()
         if (keepLocal) {
-            val local = progressStore.get(bookId)
-            val session = sessionStore.currentSession()
-            if (local != null && session != null) {
-                runCatching { pushLocal(session, bookRepository.book(bookId), local) }
-                    .onFailure { Log.w(TAG, "Keeping local checkpoint pending; push failed", it) }
-            }
+            // Seen and overruled: recording the server's position as the known one makes every later sync push over it,
+            // rather than finding the same difference and asking again.
+            progressStore.update(bookId) { entry -> entry.copy(pendingSync = true, serverPositionMs = conflict.serverPositionMs) }
         } else {
             progressStore.update(bookId) { entry ->
                 entry.copy(positionMs = chosen, updatedAtEpochMs = now, finished = false, pendingSync = false, serverPositionMs = chosen)
@@ -171,6 +176,21 @@ class ProgressRepository(
         }
         progressStore.removeConflict(bookId)
         appliedCheckpoints.tryEmit(AppliedCheckpoint(bookId, chosen))
+        return if (keepLocal) pushNow(bookId) else Resolution.SYNCED
+    }
+
+    private suspend fun pushNow(bookId: String): Resolution = syncMutex.withLock {
+        val session = sessionStore.currentSession() ?: return@withLock Resolution.PENDING
+        val local = progressStore.get(bookId) ?: return@withLock Resolution.PENDING
+        if (!local.pendingSync) return@withLock Resolution.SYNCED
+        if (!connectivity.isOnline()) return@withLock Resolution.PENDING
+        try {
+            pushLocal(session, bookRepository.book(bookId), local)
+            Resolution.SYNCED
+        } catch (e: IOException) {
+            Log.w(TAG, "Kept checkpoint stays pending; push failed", e)
+            Resolution.PENDING
+        }
     }
 
     /**
@@ -208,7 +228,28 @@ class ProgressRepository(
 
     suspend fun clearLocalData() = progressStore.clear()
 
+    /**
+     * Saves a position on the device, then sends it. Saving never waits for the network. Sending is one request at a time:
+     * on a poor connection a request can hang for a minute, and heartbeats piling up behind it could reach the server out
+     * of order and move it backwards. A heartbeat overtaken by a newer report while it waited is dropped.
+     */
     private suspend fun report(target: PlaybackTarget, playSessionId: String, positionInPartMs: Long, kind: ReportKind) {
+        val (ticket, bookPosition) = reportOrder.withLock { saveReport(target, positionInPartMs, kind) }
+        val session = sessionStore.currentSession() ?: return
+        if (!connectivity.isOnline()) return
+        pushOrder.withLock {
+            if (kind in SUPERSEDABLE && ticket != latestReport) return
+            try {
+                pushLive(session, target, playSessionId, positionInPartMs, kind)
+                // A newer position saved meanwhile without being sent (the network dropped) still needs sending.
+                progressStore.update(target.bookId) { it.copy(pendingSync = it.positionMs != bookPosition, serverPositionMs = bookPosition) }
+            } catch (e: IOException) {
+                Log.w(TAG, "Progress report failed; will retry when online", e)
+            }
+        }
+    }
+
+    private suspend fun saveReport(target: PlaybackTarget, positionInPartMs: Long, kind: ReportKind): Pair<Long, Long> {
         val now = System.currentTimeMillis()
         val previous = progressStore.get(target.bookId)
         val bookDuration = if (target.bookDurationMs > 0) target.bookDurationMs else previous?.durationMs ?: 0L
@@ -228,14 +269,8 @@ class ProgressRepository(
                 serverPositionMs = previous?.serverPositionMs,
             ),
         )
-        val session = sessionStore.currentSession() ?: return
-        if (!connectivity.isOnline()) return
-        try {
-            pushLive(session, target, playSessionId, positionInPartMs, kind)
-            progressStore.update(target.bookId) { it.copy(pendingSync = false, serverPositionMs = bookPosition) }
-        } catch (e: IOException) {
-            Log.w(TAG, "Progress report failed; will retry when online", e)
-        }
+        latestReport += 1
+        return latestReport to bookPosition
     }
 
     private suspend fun pushLive(
@@ -330,24 +365,10 @@ class ProgressRepository(
         serverUpdatedAtEpochMs = remote?.lastPlayedEpochMs,
     )
 
-    /**
-     * True when the server still holds what this device last wrote. Jellyfin rounds audiobook positions inside the first
-     * minutes to zero and marks an item played near its end, so those two cases count as unchanged as well.
-     */
-    private fun serverUnchanged(local: LocalProgress, remote: RemoteProgress, durationMs: Long): Boolean {
-        val known = local.serverPositionMs ?: return false
-        val remotePosition = remote.positionMs
-        val roundedToStart = remotePosition == 0L && !remote.played && known < MIN_AUDIOBOOK_RESUME_MS
-        val markedPlayed = remote.played && (durationMs <= 0 || durationMs - known < MAX_AUDIOBOOK_RESUME_MS || local.finished)
-        return near(remotePosition, known) || roundedToStart || markedPlayed
-    }
-
-    private fun near(a: Long, b: Long): Boolean = abs(a - b) <= POSITION_TOLERANCE_MS
-
     private companion object {
         const val TAG = "ProgressRepository"
-        const val POSITION_TOLERANCE_MS = 5_000L
-        const val MIN_AUDIOBOOK_RESUME_MS = 5 * 60_000L
-        const val MAX_AUDIOBOOK_RESUME_MS = 5 * 60_000L
+
+        /** Reports that only restate a position; a newer one makes them pointless. */
+        val SUPERSEDABLE = setOf(ReportKind.PROGRESS, ReportKind.PAUSE)
     }
 }

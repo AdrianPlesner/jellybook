@@ -1,5 +1,7 @@
 package dk.azp.jellybook.ui
 
+import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,14 +13,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dk.azp.jellybook.AppContainer
+import dk.azp.jellybook.data.local.ProgressConflict
 import dk.azp.jellybook.data.local.ServerSession
+import dk.azp.jellybook.data.progress.ProgressRepository
 import dk.azp.jellybook.ui.book.BookScreen
 import dk.azp.jellybook.ui.library.LibraryScreen
 import dk.azp.jellybook.ui.login.LoginScreen
@@ -57,7 +61,7 @@ private fun SignedInContent(container: AppContainer) {
     var readingBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var deferredConflictIds by remember { mutableStateOf(emptySet<String>()) }
     val conflicts by container.progressRepository.conflicts.collectAsStateWithLifecycle(emptyList())
-    val scope = rememberCoroutineScope()
+    val appContext = LocalContext.current.applicationContext
 
     BackHandler(enabled = openBookId != null && readingBookId == null) { openBookId = null }
 
@@ -80,9 +84,26 @@ private fun SignedInContent(container: AppContainer) {
     conflicts.firstOrNull { it.itemId !in deferredConflictIds }?.takeIf { readingId == null }?.let { conflict ->
         ProgressConflictDialog(
             conflict = conflict,
-            onKeepLocal = { scope.launch { container.progressRepository.resolveConflict(conflict.itemId, keepLocal = true) } },
-            onKeepServer = { scope.launch { container.progressRepository.resolveConflict(conflict.itemId, keepLocal = false) } },
+            onKeepLocal = { resolveConflict(container, appContext, conflict, keepLocal = true) },
+            onKeepServer = { resolveConflict(container, appContext, conflict, keepLocal = false) },
             onLater = { deferredConflictIds = deferredConflictIds + conflict.itemId },
         )
+    }
+}
+
+/**
+ * Applies the answer and says what happened. The dialog closes as soon as the answer is stored; the message then confirms
+ * the choice and, for this device's position, whether it reached the server or waits for a connection. This runs on the
+ * app's scope so the outcome is still reported after leaving the screen.
+ */
+private fun resolveConflict(container: AppContainer, context: Context, conflict: ProgressConflict, keepLocal: Boolean) {
+    container.appScope.launch {
+        val outcome = container.progressRepository.resolveConflict(conflict.itemId, keepLocal)
+        val message = when {
+            !keepLocal -> "Continuing from the server's position, ${formatClock(conflict.serverPositionMs)}"
+            outcome == ProgressRepository.Resolution.SYNCED -> "Kept this device's position, ${formatClock(conflict.localPositionMs)}, and synced it"
+            else -> "Kept this device's position, ${formatClock(conflict.localPositionMs)}. It syncs when the server is reachable"
+        }
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     }
 }
